@@ -1,0 +1,8 @@
+namespace flashlight
+
+test "the button label line follows the light and what the phone said" {
+    assert status(Light {}) == "Tap to turn on"
+    assert status(Light { on: true, torch: 1i32 }) == "Torch on"
+    assert status(Light { on: true, torch: 0i32 }) == "No flash on this phone, using the screen"
+    assert status(Light { on: true, torch: -1i32 }) == "Torch unavailable, using the screen"
+}

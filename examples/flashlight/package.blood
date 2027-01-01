@@ -1,0 +1,37 @@
+/// `flashlight`: Blood Cell's first example. One big round button turns the phone's camera
+/// torch on and off; the whole screen also turns white while it is on, so it still gives light
+/// on a phone whose torch can't be reached. Pure Blood UI on `ui.android` (GPU drawn, Vulkan),
+/// plus one small C file that calls Android's CameraManager.setTorchMode through JNI.
+Package {
+    name: "flashlight"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    toolchain: "0.0.30"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["flashlight_torch_set", "blood_android_*"]
+        links: [
+            Link { target: "macos", c_sources: ["native/torch_mac.c"], c_flags: ["-std=c23"] }
+            Link {
+                target: "android"
+                c_sources: [
+                    "native/torch.c",
+                    "native/vendor/android/host/native_activity.c",
+                    "native/vendor/android/host/bootstrap_android.c",
+                    "native/vendor/android/host/vulkan_android.c",
+                    "native/vendor/android/host/vulkan_text_android.c",
+                    "native/vendor/android/host/text_android.c",
+                    "native/vendor/android/host/text_atlas_android.c",
+                ]
+                include_dirs: ["native/vendor", "native/vendor/android", "native/vendor/android/host"]
+                c_flags: ["-std=c23", "-DANativeActivity_onCreate=blood_host_ANativeActivity_onCreate"]
+                libs: ["android", "log", "m"]
+            }
+        ]
+    } }
+}

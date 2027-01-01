@@ -4,7 +4,7 @@
 
 **Build iOS and Android apps in pure Blood. Widgets drawn on the GPU, hot reload, and one command to ship to the stores.**
 
-> Status: **idea / pre-alpha.** There is no working code yet. This repository holds the plan, and the first pieces land here. [Blood](https://github.com/anomalyco/blood) itself is pre-alpha too, so expect everything to change.
+> Status: **idea / pre-alpha.** The framework itself isn't written yet. This repository holds the plan and a first example app, an [Android flashlight](examples/flashlight) built directly on Blood's `ui` library. It builds into an APK, but hasn't been tested on a real phone yet. [Blood](https://github.com/anomalyco/blood) itself is pre-alpha too, so expect everything to change.
 
 ---
 

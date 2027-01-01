@@ -1,0 +1,54 @@
+/// The flashlight itself: state, messages, what it draws and what a tap does.
+/// No Android code here, so the same app can be tested on a desktop.
+namespace flashlight
+
+@derive(Eq, Show, Copy)
+pub enum Msg { Toggle }
+
+/// `torch` is what the phone said last time we asked for the torch:
+/// 1 = torch switched, 0 = this phone has no flash, -1 = Android refused, -2 = not asked yet.
+@derive(Copy)
+pub struct Light {
+    pub on: bool = false
+    pub torch: i32 = -2i32
+}
+
+priv fn dark() -> ui.Color { ui.Color.srgb(14u8, 14u8, 18u8, 1.0) }
+priv fn white() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) }
+priv fn amber() -> ui.Color { ui.Color.srgb(255u8, 196u8, 40u8, 1.0) }
+priv fn grey() -> ui.Color { ui.Color.srgb(58u8, 58u8, 66u8, 1.0) }
+
+/// One line under the button that says what is lighting the room.
+pub fn status(s: Light) -> str {
+    if !s.on { return "Tap to turn on" }
+    if s.torch == 1i32 { return "Torch on" }
+    if s.torch == 0i32 { return "No flash on this phone, using the screen" }
+    "Torch unavailable, using the screen"
+}
+
+impl ui.App<Msg> for Light {
+    fn draw(s: Light, mut v: ui.View<Msg>) {
+        let bg = if s.on { white() } else { dark() }
+        let ink = if s.on { dark() } else { white() }
+        let root = v.style(ui.Style { bg: .Some(bg) })
+        v.col("root", ui.Box { style: root, w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 28.0 }) { mut v =>
+            let face = v.style(ui.Style {
+                bg: .Some(if s.on { amber() } else { grey() }),
+                corners: ui.CornerShape.Circle,
+            })
+            v.col("power", ui.Box { style: face, w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 220.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.Toggle)
+                let label = v.style(ui.Style { font: ui.Font { scale: 2.6 }, color: .Some(if s.on { dark() } else { white() }) })
+                v.text("label", if s.on { "ON" } else { "OFF" }, label)
+            }
+            let hint = v.style(ui.Style { color: .Some(ink) })
+            v.text("status", status(s), hint)
+        }
+    }
+
+    fn on(mut s: Light, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Toggle => { s.on = !s.on }
+        }
+    }
+}

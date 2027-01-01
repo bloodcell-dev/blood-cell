@@ -1,0 +1,70 @@
+/// The Android side: the four C entry points `ui.android`'s NativeActivity host calls
+/// (see pkg/ui/android/AndroidApp.h), and the torch call into native/torch.c.
+namespace flashlight
+
+/// Switches the back camera's torch. 1 done, 0 no flash unit, -1 Android refused.
+extern service Torch {
+    fn set(on: bool) -> i32 = "flashlight_torch_set";
+}
+
+/// One open screen: the Blood UI surface and the flashlight state behind it.
+pub struct Session {
+    surface: ui.android.Surface<Msg>
+    app: Light
+    /// What the torch was last set to, so we only call Android when the button changed.
+    lit: bool = false
+}
+
+@export("blood_android_open")
+pub fn android_open(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    let s = Session { surface: ui.android.Surface.new<Msg>(64u64, ui.tokens.Theme.Dark), app: Light {} }
+    match std.hot.try_box_new<Session>(move s) {
+        .Ok(h) => h,
+        .Err(_) => 0u64,
+    }
+}
+
+/// Keep the torch in step with the button, and remember what Android answered.
+priv fn sync_torch(mut s: Session) needs { Torch } {
+    if s.app.on == s.lit { return }
+    let got = Torch.set(s.app.on)
+    s.lit = s.app.on
+    if s.app.on { s.app.torch = got }
+}
+
+@export("blood_android_event")
+pub fn android_event(
+    handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8],
+) -> u32 {
+    let _ = reduce_motion
+    let _ = text
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    provide { ui.WindowHost, Torch } {
+        let got = std.hot.try_with_box_mut<Session, u32>(handle, |mut s: Session| -> u32 {
+            ui.android.route(mut s.surface.inner.window, mut s.app, ev)
+            sync_torch(mut s)
+            if kind == ui.engine.EV_TICK { s.surface.frame(s.app, handle) }
+            s.surface.requests(0u32, false)
+        })
+        got ?? 0u32
+    }
+}
+
+@export("blood_android_snapshot")
+pub fn android_snapshot(handle: u64, out: [u8]) -> u64 {
+    let _ = handle
+    let _ = out
+    0u64
+}
+
+@export("blood_android_close")
+pub fn android_close(handle: u64) -> bool {
+    provide { Torch } {
+        let _ = std.hot.try_with_box_mut<Session, bool>(handle, |mut s: Session| -> bool {
+            if s.lit { let _ = Torch.set(false); s.lit = false }
+            true
+        })
+    }
+    std.hot.try_box_drop<Session>(handle)
+}
