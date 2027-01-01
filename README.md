@@ -1,5 +1,7 @@
 # Blood Cell
 
+![Blood Cell: build phone apps in pure Blood. Glowing red blood cells on a dark background.](assets/blood-cell.jpg)
+
 **Build iOS and Android apps in pure Blood. Widgets drawn on the GPU, hot reload, and one command to ship to the stores.**
 
 > Status: **idea / pre-alpha.** There is no working code yet. This repository holds the plan, and the first pieces land here. [Blood](https://github.com/anomalyco/blood) itself is pre-alpha too, so expect everything to change.
