@@ -1,0 +1,119 @@
+/// Finding Blood, the Android SDK and Java.
+namespace bloodcell
+
+pub struct Tools {
+    pub blood: str
+    pub sdk: str
+    pub ndk: str
+    pub build_tools: str
+    /// `android.jar` of the newest installed platform.
+    pub jar: str
+    /// That platform's API level.
+    pub api: u64
+}
+
+/// The number before the first `.` or `-` of each part: `35.0.0` is 35, 0, 0.
+priv fn version_key(s: str) -> Vec<u64> {
+    let key: Vec<u64> = []
+    for part in s.split(".") { key.push(std.num.parse_u64(part) ?? 0) }
+    key
+}
+
+/// Whether version `a` is newer than `b`, comparing numbers and not letters.
+pub fn newer(a: str, b: str) -> bool {
+    let x = version_key(a)
+    let y = version_key(b)
+    for i in 0..std.num.max<u64>(x.len(), y.len()) {
+        let p: u64 = if i < x.len() { x[i] } else { 0 }
+        let q: u64 = if i < y.len() { y[i] } else { 0 }
+        if p != q { return p > q }
+    }
+    false
+}
+
+/// The newest version folder in `dir` that has `file` inside. Previews (with a `-`) don't count.
+priv fn newest(dir: str, file: str) -> Option<str> needs { std.sys.Fs } {
+    let best = ""
+    for n in names(dir) {
+        if n.contains("-") || !exists("$dir/$n/$file") { continue }
+        if best.is_empty() || newer(n, best) { best = n.clone() }
+    }
+    if best.is_empty() { .None } else { .Some(best) }
+}
+
+pub fn find_blood() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("BLOOD") is .Some(p) { return .Some(p.clone()) }
+    if std.sys.which("blood", .BinaryOnly) is .Some(p) { return .Some(p.clone()) }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let p = "$home/.blood/bin/blood"
+    if exists(p) { .Some(p) } else { .None }
+}
+
+pub fn find_sdk() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for name in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+        if std.sys.Env.var_non_empty(name) is .Some(p) { return .Some(p.clone()) }
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    for rel in ["Library/Android/sdk", "Android/Sdk"] {
+        if exists("$home/$rel") { return .Some("$home/$rel") }
+    }
+    .None
+}
+
+pub fn find_ndk(sdk: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("ANDROID_NDK_HOME") is .Some(p) { return .Some(p.clone()) }
+    match newest("$sdk/ndk", "toolchains") { .Some(v) => .Some("$sdk/ndk/$v"), .None => .None }
+}
+
+pub fn find_build_tools(sdk: str) -> Option<str> needs { std.sys.Fs } {
+    match newest("$sdk/build-tools", "apksigner") { .Some(v) => .Some("$sdk/build-tools/$v"), .None => .None }
+}
+
+/// The newest installed platform's API level (`android-36` is 36).
+pub fn find_api(sdk: str) -> u64 needs { std.sys.Fs } {
+    let best: u64 = 0
+    for n in names("$sdk/platforms") {
+        if !n.starts_with("android-") || !exists("$sdk/platforms/$n/android.jar") { continue }
+        let api = std.num.parse_u64(n.replace("android-", "")) ?? 0
+        if api > best { best = api }
+    }
+    best
+}
+
+pub fn has_java() -> bool needs { std.sys.Process } {
+    (try run("java", ["-version"])).is_ok()
+}
+
+pub fn find_tools() -> Tools needs { std.sys.Env, std.sys.Fs } fails { Oops } {
+    let .Some(blood) = find_blood() else { fail Oops { text: "Blood isn't installed, or isn't on your PATH. You can also set BLOOD=/path/to/blood" } }
+    let .Some(sdk) = find_sdk() else { fail Oops { text: "the Android SDK isn't installed. Run: bloodcell doctor" } }
+    let .Some(ndk) = find_ndk(sdk) else { fail Oops { text: "the Android NDK isn't installed. Run: bloodcell doctor" } }
+    let .Some(bt) = find_build_tools(sdk) else { fail Oops { text: "the Android build-tools aren't installed. Run: bloodcell doctor" } }
+    let api = find_api(sdk)
+    if api == 0 { fail Oops { text: "no Android platform is installed. Run: bloodcell doctor" } }
+    Tools { blood, ndk, build_tools: bt, jar: "$sdk/platforms/android-$api/android.jar", api, sdk }
+}
+
+priv fn line(ok: bool, what: str, fix: str) -> bool needs { std.sys.Stdio } {
+    if ok { say("  ok       $what") } else { say("  missing  $what\n           $fix") }
+    ok
+}
+
+/// Print what is ready and how to get what isn't. Returns whether Android builds can work.
+pub fn doctor() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    say("Blood Cell doctor")
+    let blood = find_blood()
+    let good = line(blood.is_some(), "Blood", "Install it, or set BLOOD=/path/to/blood")
+    good = line(has_java(), "Java (signs the app)", "Install a JDK, version 17 or newer") && good
+    let .Some(sdk) = find_sdk() else {
+        let _ = line(false, "Android SDK", "Install Android Studio, or set ANDROID_HOME")
+        return false
+    }
+    good = line(true, "Android SDK at $sdk", "") && good
+    good = line(find_ndk(sdk).is_some(), "Android NDK", "Android Studio > SDK Manager > SDK Tools > NDK") && good
+    good = line(find_build_tools(sdk).is_some(), "Android build-tools", "Android Studio > SDK Manager > SDK Tools > Build-Tools") && good
+    let api = find_api(sdk)
+    good = line(api > 0, "Android platform $api", "Android Studio > SDK Manager > SDK Platforms") && good
+    good = line(exists("$sdk/platform-tools/adb"), "adb (installs on a phone)", "Android Studio > SDK Manager > SDK Tools > Platform-Tools") && good
+    good
+}

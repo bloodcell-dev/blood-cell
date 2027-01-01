@@ -2,9 +2,9 @@
 
 ![Blood Cell: build phone apps in pure Blood. Glowing red blood cells on a dark background.](assets/blood-cell.jpg)
 
-**Build iOS and Android apps in pure Blood. Widgets drawn on the GPU, hot reload, and one command to ship to the stores.**
+**Build phone apps in pure Blood. Widgets drawn on the GPU, and one command to create, run, sign and package them.**
 
-> Status: **idea / pre-alpha.** The framework itself isn't written yet. This repository holds the plan and a first example app, an [Android flashlight](examples/flashlight) built directly on Blood's `ui` library. It builds into an APK, but hasn't been tested on a real phone yet. [Blood](https://github.com/anomalyco/blood) itself is pre-alpha too, so expect everything to change.
+> Status: **pre-alpha.** Android works from `create` to a signed Google Play bundle, tested on an emulator and not yet on a real phone or in a store release. iPhone and hot reload aren't built yet. [Blood](https://github.com/anomalyco/blood) itself is pre-alpha too, so expect everything to change.
 
 ---
 
@@ -32,24 +32,72 @@ Several good Blood mobile projects have started in the last two weeks. Blood Cel
 
 Drawing its own pixels is what makes Flutter light to update and consistent across devices. Blood Cell brings that model to Blood, and builds on Anomaly's official `ui` library instead of a new renderer, so improvements upstream flow straight into every Blood Cell app.
 
-## What it will look like
+## Get started
 
+You need [Blood](https://github.com/anomalyco/blood) 0.0.30, a JDK (17 or newer), and the Android SDK with its NDK, build-tools and platform 36. It has only been tried on a Mac with Apple silicon so far.
+
+```sh
+git clone https://github.com/bloodcell-dev/blood-cell
+cd blood-cell/cli
+blood build bloodcell.main -o ~/.local/bin/bloodcell   # any folder on your PATH
+bloodcell doctor                                       # says what's missing, if anything
 ```
-bloodcell create my_app        # new app with iOS and Android shells
-bloodcell run --device         # run on a phone with hot reload
-bloodcell build android        # signed AAB for Google Play
-bloodcell build ios            # signed IPA for the App Store
+
+Then make an app and open it on a phone with USB debugging on, or on an emulator:
+
+```sh
+bloodcell create my_app --org com.yourname
+cd my_app
+bloodcell run
 ```
 
 An app is plain Blood with the same `draw` and `on` model as `ui`: a state, messages, an update function and a view. No JavaScript, no Kotlin, no Swift files to maintain.
 
-*(The commands above are the target design, not something you can run today.)*
+```blood
+impl ui.App<Msg> for App {
+    fn draw(s: App, mut v: ui.View<Msg>) {
+        v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.text("count", "${s.count}", v.style(ui.Style {}))
+            ui.kit.button(mut v, "add", "Add one", ui.kit.ButtonStyle {}, .Dark, .Add)
+        }
+    }
+
+    fn on(mut s: App, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Add => s.count += 1 }
+    }
+}
+```
+
+### Ship it
+
+```sh
+bloodcell key          # once per app: make its signing key
+bloodcell build aab    # signed bundle for Google Play
+bloodcell build apk    # signed file you can send to people
+```
+
+Back up the `signing/` folder somewhere private. Store updates need the same key, and it's left out of git on purpose. In CI, point `BLOODCELL_KEYSTORE` and `BLOODCELL_PASSWORD_FILE` at your key instead.
+
+`bloodcell.json` holds the app's name, store id, version, build number and Android permissions. Raise `build` with every upload. The icon is in `android/res/`.
+
+### What's in an app
+
+| File | What it's for |
+|---|---|
+| `app.blood` | Your app |
+| `app_tests.blood` | Its tests, run with `blood test` |
+| `bloodcell.json` | Name, store id, version, permissions |
+| `android.blood` | Connects your app to Android; rarely needs changing |
+| `native/vendor/` | Blood's own Android host, in C, copied in when you build |
+
+The app and the `bloodcell` command are written in Blood. The thin layer that talks to Android is C and comes from Blood's `ui.android` package. Apps can add C of their own, as the [flashlight example](examples/flashlight) does to switch on the camera light.
 
 ## Roadmap
 
 **Milestone 0: Proof of life**
-- [ ] A `ui` counter app running on a real Android phone and a real iPhone
-- [ ] Minimal `bloodcell create` and `bloodcell run`
+- [x] A `ui` counter app running on an Android emulator
+- [ ] The same app on a real Android phone and a real iPhone
+- [x] `bloodcell create`, `bloodcell run` and `bloodcell doctor`
 
 **Milestone 1: Developer loop**
 - [ ] Hot reload on device, keeping app state
@@ -57,8 +105,10 @@ An app is plain Blood with the same `draw` and `on` model as `ui`: a state, mess
 - [ ] Safe areas, keyboard handling, lifecycle (pause, resume)
 
 **Milestone 2: Ship it**
-- [ ] `bloodcell build` for signed AAB and IPA
-- [ ] App icons, splash screens, permissions from one config file
+- [x] `bloodcell key` and `bloodcell build` for signed APK and AAB
+- [ ] Signed IPA for the App Store
+- [x] Name, version and permissions from one config file, and an app icon
+- [ ] Splash screens
 - [ ] CI recipe that builds both stores' artifacts
 
 **Milestone 3: Phone features**

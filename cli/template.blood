@@ -1,0 +1,207 @@
+/// The files `bloodcell create` writes. `@PKG@` is the package name.
+namespace bloodcell
+
+priv const APP: str = r##"/// Your app: what it remembers, what it shows and what a tap does.
+namespace @PKG@
+
+@derive(Copy, Eq, Show)
+pub enum Msg { Add, Reset }
+
+@derive(Copy)
+pub struct App { pub count: u64 = 0 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: App, mut v: ui.View<Msg>) {
+        let t = ui.Theme.dark()
+        let page = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(32.0) })
+        let big = v.style(ui.Style { font: ui.Font.sized(96.0, ui.FACE_SEMIBOLD) })
+        let muted = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+        let add = ui.kit.ButtonStyle { kind: .Primary, size: .Lg, radius: 14.0, fill: true }
+        let reset = ui.kit.ButtonStyle { size: .Lg, radius: 14.0, fill: true, disabled: s.count == 0 }
+        v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 20.0, style: page }) { mut v =>
+            v.text("count", "${s.count}", big)
+            v.text("hint", "Written in pure Blood", muted)
+            ui.kit.button(mut v, "add", "Add one", add, .Dark, .Add)
+            ui.kit.button(mut v, "reset", "Start over", reset, .Dark, .Reset)
+        }
+    }
+
+    fn on(mut s: App, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Add => s.count += 1
+            .Reset => s.count = 0
+        }
+    }
+}
+"##
+
+priv const TESTS: str = r##"namespace @PKG@
+
+test "the counter adds and starts over" {
+    let app = App {}
+    let scene = ui.Scene.open<Msg>(64, 360.0, 720.0)
+    ui.dispatch(mut scene, mut app, .Add)
+    ui.dispatch(mut scene, mut app, .Add)
+    assert app.count == 2
+    ui.dispatch(mut scene, mut app, .Reset)
+    assert app.count == 0
+}
+"##
+
+priv const GLUE: str = r##"/// Connects `App` to Android. You rarely need to change this file.
+/// These are the four functions Blood's Android host calls (see pkg/ui/android/AndroidApp.h).
+namespace @PKG@
+
+pub struct Session {
+    surface: ui.android.Surface<Msg>
+    app: App
+}
+
+@export("blood_android_open")
+pub fn android_open(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    let s = Session { surface: ui.android.Surface.new<Msg>(256u64, ui.tokens.Theme.Dark), app: App {} }
+    match std.hot.try_box_new<Session>(move s) { .Ok(h) => h, .Err(_) => 0u64 }
+}
+
+@export("blood_android_event")
+pub fn android_event(
+    handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8],
+) -> u32 {
+    let _ = reduce_motion
+    let _ = text
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    provide { ui.WindowHost } {
+        let got = std.hot.try_with_box_mut<Session, u32>(handle, |mut s: Session| -> u32 {
+            ui.android.route(mut s.surface.inner.window, mut s.app, ev)
+            if kind == ui.engine.EV_TICK { s.surface.frame(s.app, handle) }
+            s.surface.requests(0u32, false)
+        })
+        got ?? 0u32
+    }
+}
+
+@export("blood_android_snapshot")
+pub fn android_snapshot(handle: u64, out: [u8]) -> u64 {
+    let _ = handle
+    let _ = out
+    0u64
+}
+
+@export("blood_android_close")
+pub fn android_close(handle: u64) -> bool { std.hot.try_box_drop<Session>(handle) }
+"##
+
+priv const PACKAGE: str = r##"Package {
+    name: "@PKG@"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    toolchain: "0.0.30"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["blood_android_*"]
+        links: [
+            Link {
+                target: "android"
+                c_sources: [
+                    "native/vendor/android/host/native_activity.c",
+                    "native/vendor/android/host/bootstrap_android.c",
+                    "native/vendor/android/host/vulkan_android.c",
+                    "native/vendor/android/host/vulkan_text_android.c",
+                    "native/vendor/android/host/text_android.c",
+                    "native/vendor/android/host/text_atlas_android.c",
+                ]
+                include_dirs: ["native/vendor", "native/vendor/android", "native/vendor/android/host"]
+                c_flags: ["-std=c23"]
+                libs: ["android", "log", "m"]
+            }
+        ]
+    } }
+}
+"##
+
+priv const IGNORE: str = r##"build/
+native/vendor/
+signing/
+*.keystore
+.DS_Store
+"##
+
+priv const ICON: str = r##"<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/icon_back" />
+    <foreground android:drawable="@drawable/icon_front" />
+</adaptive-icon>
+"##
+
+priv const ICON_BACK: str = r##"<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#FF14090C" />
+</shape>
+"##
+
+priv const ICON_FRONT: str = r##"<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFE0162B" android:pathData="M54,30a24,24 0 1,0 0.01,0z" />
+    <path android:fillColor="#FF9C0C1C" android:pathData="M54,43a11,11 0 1,0 0.01,0z" />
+</vector>
+"##
+
+priv fn readme(c: Config) -> str {
+    "# ${c.name}\n\nA phone app written in Blood, made with [Blood Cell](https://github.com/bloodcell-dev/blood-cell).\n\n- `app.blood`: your app\n- `app_tests.blood`: its tests, run with `blood test`\n- `bloodcell.json`: name, store id, version and permissions\n- `android/res/`: the icon\n- `android.blood`: connects the app to Android\n\n```sh\nbloodcell run          # build, install and open on a connected phone\nbloodcell key          # once: make your signing key\nbloodcell build aab    # signed file for Google Play\n```\n"
+}
+
+/// `my_app` becomes `My App`.
+pub fn title(package: str) -> str {
+    let words: Vec<str> = []
+    for w in package.split("_") {
+        if w.is_empty() { continue }
+        let first = std.text.ascii_upper_str(w[0..1].clone())
+        words.push("$first${w[1..w.len()]}")
+    }
+    std.text.join(words, " ")
+}
+
+pub fn create(package: str, org: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Oops } {
+    if !valid_package(package) {
+        fail Oops { text: "\"$package\" can't be an app's folder name. Use lowercase letters, digits or _, starting with a letter." }
+    }
+    let c = Config {
+        name: title(package), package: package.clone(), id: "$org.$package", version: "1.0.0", build: 1,
+        min_sdk: 28, target_sdk: 36, permissions: [], features: [],
+    }
+    if problem(c) is .Some(p) { fail Oops { text: p } }
+    if exists(package) { fail Oops { text: "$package already exists here" } }
+    mkdirs("$package/android/res/drawable")?
+    mkdirs("$package/android/res/mipmap-anydpi")?
+    let config = std.json.format_pretty(std.json.encode<Config>(c)) catch { _ => { fail Oops { text: "could not write $CONFIG" } } }
+    write("$package/$CONFIG", config)?
+    write("$package/app.blood", APP.replace("@PKG@", package))?
+    write("$package/app_tests.blood", TESTS.replace("@PKG@", package))?
+    write("$package/android.blood", GLUE.replace("@PKG@", package))?
+    write("$package/package.blood", PACKAGE.replace("@PKG@", package))?
+    write("$package/.gitignore", IGNORE)?
+    write("$package/README.md", readme(c))?
+    write("$package/android/res/mipmap-anydpi/icon.xml", ICON)?
+    write("$package/android/res/drawable/icon_back.xml", ICON_BACK)?
+    write("$package/android/res/drawable/icon_front.xml", ICON_FRONT)?
+    let locked = match find_blood() {
+        .Some(blood) => (try run(blood, ["pkg", "lock"], package)).is_ok(),
+        .None => false,
+    }
+    say("Made $package")
+    if !locked { say("Blood's packages couldn't be fetched yet. Later, run this in it: blood pkg lock") }
+    say("")
+    say("  cd $package")
+    say("  bloodcell run")
+    if org == "com.example" {
+        say("")
+        say("Before you publish, change \"id\" in $package/$CONFIG from com.example to your own name.")
+    }
+}

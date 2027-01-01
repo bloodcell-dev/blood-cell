@@ -1,0 +1,112 @@
+/// `bloodcell.json`: what the stores and the phone need to know about an app.
+namespace bloodcell
+
+pub const CONFIG: str = "bloodcell.json"
+
+@derive(std.Json, Eq, Show)
+pub struct Config {
+    /// Shown under the icon.
+    pub name: str
+    /// The Blood package name. Also names the native library.
+    pub package: str
+    /// The store id, such as `com.example.counter`. It can't change after the first release.
+    pub id: str
+    /// The version people see.
+    pub version: str
+    /// Goes up by at least one with every store upload.
+    pub build: u64
+    pub min_sdk: u64
+    pub target_sdk: u64
+    /// Android permissions, such as `android.permission.INTERNET`.
+    pub permissions: Vec<str>
+    /// Optional hardware the app uses, such as `android.hardware.camera.flash`.
+    pub features: Vec<str>
+}
+
+priv fn lower(b: u8) -> bool { b >= 97u8 && b <= 122u8 }
+priv fn digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+priv fn upper(b: u8) -> bool { b >= 65u8 && b <= 90u8 }
+
+/// A Blood package name: a lowercase letter, then lowercase letters, digits or `_`.
+pub fn valid_package(s: str) -> bool {
+    if s.is_empty() || s.len() > 50 || !lower(s.byte(0)) { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(lower(b) || digit(b) || b == 95u8) { return false }
+    }
+    true
+}
+
+/// An Android application id: two or more dot-separated parts, each starting with a letter.
+pub fn valid_id(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() < 2 || s.len() > 150 { return false }
+    for p in parts {
+        if p.is_empty() || !(lower(p.byte(0)) || upper(p.byte(0))) { return false }
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            if !(lower(b) || upper(b) || digit(b) || b == 95u8) { return false }
+        }
+    }
+    true
+}
+
+/// Letters, digits, `.`, `_` and `-` only, so a value can't break out of its XML attribute.
+priv fn plain(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(lower(b) || upper(b) || digit(b) || b == 46u8 || b == 95u8 || b == 45u8) { return false }
+    }
+    true
+}
+
+/// The first thing wrong with `c`, in words.
+pub fn problem(c: Config) -> Option<str> {
+    if c.name.trim().is_empty() { return .Some("\"name\" is empty") }
+    if !valid_package(c.package) { return .Some("\"package\" must be lowercase letters, digits or _, starting with a letter") }
+    if !valid_id(c.id) { return .Some("\"id\" must look like com.example.app") }
+    if !plain(c.version) { return .Some("\"version\" must look like 1.0.0") }
+    if c.build == 0 || c.build > 2_100_000_000 { return .Some("\"build\" must be between 1 and 2100000000") }
+    if c.min_sdk < 28 { return .Some("\"min_sdk\" must be 28 or higher, which Blood needs") }
+    if c.target_sdk < c.min_sdk { return .Some("\"target_sdk\" can't be lower than \"min_sdk\"") }
+    for p in c.permissions { if !plain(p) { return .Some("bad permission: $p") } }
+    for f in c.features { if !plain(f) { return .Some("bad feature: $f") } }
+    .None
+}
+
+pub fn load_config() -> Config needs { std.sys.Fs } fails { Oops } {
+    if !exists(CONFIG) {
+        fail Oops { text: "no $CONFIG here. Go into an app's folder, or make one with: bloodcell create my_app" }
+    }
+    let text = read(CONFIG)?
+    let c = std.json.decode<Config>(text) catch { _ => { fail Oops { text: "$CONFIG isn't valid. Compare it with a new app's." } } }
+    if problem(c) is .Some(p) { fail Oops { text: "$CONFIG: $p" } }
+    c
+}
+
+pub fn xml(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+/// The Android manifest for a code-free NativeActivity app.
+pub fn manifest(c: Config, has_icon: bool) -> str {
+    let m = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    m.push("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n")
+    m.push("    package=\"${c.id}\" android:versionCode=\"${c.build}\" android:versionName=\"${c.version}\">\n")
+    m.push("    <uses-sdk android:minSdkVersion=\"${c.min_sdk}\" android:targetSdkVersion=\"${c.target_sdk}\" />\n")
+    for p in c.permissions { m.push("    <uses-permission android:name=\"$p\" />\n") }
+    for f in c.features { m.push("    <uses-feature android:name=\"$f\" android:required=\"false\" />\n") }
+    m.push("    <uses-feature android:name=\"android.hardware.vulkan.version\" android:version=\"0x401000\" android:required=\"true\" />\n")
+    let icon = if has_icon { " android:icon=\"@mipmap/icon\"" } else { "" }
+    m.push("    <application android:label=\"${xml(c.name)}\"$icon android:hasCode=\"false\" android:extractNativeLibs=\"false\"\n")
+    m.push("        android:enableOnBackInvokedCallback=\"false\">\n")
+    m.push("        <activity android:name=\"android.app.NativeActivity\" android:exported=\"true\"\n")
+    m.push("            android:configChanges=\"orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|density|uiMode\">\n")
+    m.push("            <meta-data android:name=\"android.app.lib_name\" android:value=\"${c.package}\" />\n")
+    m.push("            <intent-filter>\n")
+    m.push("                <action android:name=\"android.intent.action.MAIN\" />\n")
+    m.push("                <category android:name=\"android.intent.category.LAUNCHER\" />\n")
+    m.push("            </intent-filter>\n        </activity>\n    </application>\n</manifest>\n")
+    m
+}

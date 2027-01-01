@@ -1,0 +1,74 @@
+/// The `bloodcell` command.
+namespace bloodcell
+
+priv const HELP: str = r##"bloodcell: make phone apps in pure Blood
+
+  bloodcell doctor                      check that the tools are installed
+  bloodcell create NAME [--org ORG]     make a new app (ORG like com.yourname)
+  bloodcell run [--device ID] [--no-logs]
+                                        build, install and open on a phone
+  bloodcell key                         make the app's signing key (once)
+  bloodcell build apk                   signed app file, to install on phones
+  bloodcell build aab                   signed bundle, to upload to Google Play
+  bloodcell build apk --debug           same app, signed with the debug key
+"##
+
+/// The value after `name`, or `fallback`.
+pub fn option(args: Vec<str>, name: str, fallback: str) -> str fails { Oops } {
+    for i in 0..args.len() {
+        if args[i] != name { continue }
+        if i + 1 >= args.len() || args[i + 1].starts_with("--") { fail Oops { text: "$name needs a value" } }
+        return args[i + 1].clone()
+    }
+    fallback.clone()
+}
+
+/// Refuse options the command doesn't know, so a typo never goes unnoticed.
+pub fn only(args: Vec<str>, from: u64, known: Vec<str>) fails { Oops } {
+    let skip = false
+    for i in from..args.len() {
+        if skip { skip = false; continue }
+        if !known.contains(args[i]) { fail Oops { text: "don't know \"${args[i]}\" here. See: bloodcell help" } }
+        skip = args[i] == "--org" || args[i] == "--device"
+    }
+}
+
+priv fn start(args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Oops } {
+    let verb = if args.is_empty() { "help" } else { args[0].clone() }
+    if verb == "help" || verb == "--help" || verb == "-h" { say(HELP.trim()); return 0 }
+    if verb == "--version" { say("bloodcell 0.1.0"); return 0 }
+    if verb == "doctor" { only(args, 1, [])?; return if doctor() { 0 } else { 1 } }
+    if verb == "create" {
+        if args.len() < 2 { fail Oops { text: "what should the app be called? bloodcell create my_app" } }
+        only(args, 2, ["--org"])?
+        create(args[1], option(args, "--org", "com.example")?)?
+        return 0
+    }
+    if verb == "run" {
+        only(args, 1, ["--device", "--no-logs"])?
+        run_on_phone(option(args, "--device", "")?, !args.contains("--no-logs"))?
+        return 0
+    }
+    if verb == "key" { only(args, 1, [])?; make_key(load_config()?)?; return 0 }
+    if verb == "build" {
+        let kind: Kind = if args.len() > 1 && args[1] == "apk" { .Apk } else if args.len() > 1 && args[1] == "aab" { .Aab } else {
+            fail Oops { text: "build what? bloodcell build apk, or bloodcell build aab" }
+        }
+        only(args, 2, ["--debug"])?
+        let debug = args.contains("--debug")
+        if debug && kind == .Aab { fail Oops { text: "Google Play only takes release bundles, so --debug is for apk" } }
+        let file = build(kind, !debug)?
+        say("Done: $file")
+        return 0
+    }
+    fail Oops { text: "don't know \"$verb\". See: bloodcell help" }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { start(std.os.args())? } catch {
+            Oops { text } => { std.sys.Stdio.eprintln("bloodcell: $text"); 1 }
+        }
+    }
+}

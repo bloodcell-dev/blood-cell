@@ -1,0 +1,82 @@
+namespace bloodcell
+
+priv fn sample() -> Config {
+    Config {
+        name: "My App", package: "my_app", id: "com.example.my_app", version: "1.0.0", build: 1,
+        min_sdk: 28, target_sdk: 36, permissions: [], features: [],
+    }
+}
+
+test "app folder names" {
+    assert valid_package("my_app2")
+    assert !valid_package("")
+    assert !valid_package("My_app")
+    assert !valid_package("2app")
+    assert !valid_package("my-app")
+    assert !valid_package("../app")
+    assert title("my_app") == "My App"
+}
+
+test "store ids" {
+    assert valid_id("com.example.app")
+    assert valid_id("dev.Rech.my_app2")
+    assert !valid_id("app")
+    assert !valid_id("com..app")
+    assert !valid_id("com.2app")
+    assert !valid_id("com.my-app")
+    assert !valid_id("com.a\" x=\"b")
+}
+
+test "a good config has no problem, and each bad field is named" {
+    assert problem(sample()).is_none()
+    assert problem(Config { version: "1 \"0", ..sample() }).is_some()
+    assert problem(Config { build: 0, ..sample() }).is_some()
+    assert problem(Config { min_sdk: 27, ..sample() }).is_some()
+    assert problem(Config { target_sdk: 27, ..sample() }).is_some()
+    assert problem(Config { permissions: ["bad\" one"], ..sample() }).is_some()
+}
+
+test "the config survives being written and read" {
+    let c = sample()
+    assert std.json.decode<Config>(std.json.encode<Config>(c))? == c
+}
+
+test "the manifest escapes the name and lists permissions" {
+    let c = Config { name: "Salt & \"Light\" <3", permissions: ["android.permission.INTERNET"], ..sample() }
+    let m = manifest(c, true)
+    assert m.contains("android:label=\"Salt &amp; &quot;Light&quot; &lt;3\"")
+    assert m.contains("<uses-permission android:name=\"android.permission.INTERNET\" />")
+    assert m.contains("android:icon=\"@mipmap/icon\"")
+    assert !manifest(c, false).contains("android:icon")
+}
+
+test "versions compare as numbers" {
+    assert newer("35.0.0", "34.0.0")
+    assert newer("28.2.13676358", "28.2.9")
+    assert newer("9.0", "8.10")
+    assert newer("36.10", "36.9")
+    assert !newer("35.0.0", "35.0.0")
+    assert !newer("9.0.0", "35.0.0")
+}
+
+test "only phones that are ready are listed" {
+    let listing = "List of devices attached\nemulator-5554\tdevice\nABC123\tunauthorized\nXYZ\toffline\n\n"
+    assert devices(listing) == ["emulator-5554"]
+}
+
+test "options" {
+    let args: Vec<str> = ["run", "--device", "abc", "--no-logs"]
+    assert option(args, "--device", "")? == "abc"
+    assert option(args, "--org", "com.example")? == "com.example"
+    only(args, 1, ["--device", "--no-logs"])?
+    assert (try only(args, 1, ["--device"])).is_err()
+    assert (try option(["run", "--device"], "--device", "")).is_err()
+}
+
+test "bundle files match what Google's bundletool writes" {
+    assert native_config() == [
+        0x0Au8, 0x15u8, 0x0Au8, 0x0Du8, 0x6Cu8, 0x69u8, 0x62u8, 0x2Fu8, 0x61u8, 0x72u8, 0x6Du8, 0x36u8,
+        0x34u8, 0x2Du8, 0x76u8, 0x38u8, 0x61u8, 0x12u8, 0x04u8, 0x0Au8, 0x02u8, 0x08u8, 0x03u8,
+    ]
+    assert bundle_config() == [0x0Au8, 0x08u8, 0x12u8, 0x06u8, 0x31u8, 0x2Eu8, 0x31u8, 0x38u8, 0x2Eu8, 0x31u8]
+}

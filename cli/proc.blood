@@ -1,0 +1,82 @@
+/// Running other programs, files and messages, with one error type for everything a person sees.
+namespace bloodcell
+
+/// Something went wrong that the person running `bloodcell` should read.
+@derive(Eq, Show)
+pub struct Oops { pub text: str }
+
+pub fn say(line: str) needs { std.sys.Stdio } {
+    // Nobody is reading if the terminal is gone, so there is nothing to report.
+    std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) catch { std.sys.IoError { .. } => {} }
+}
+
+/// A failed program's message: what it printed, without blank ends.
+priv fn complaint(program: str, out: std.sys.Output) -> str {
+    let err = out.stderr.trim()
+    let text = if err.is_empty() { out.stdout.trim() } else { err }
+    let short = std.path.file_name(program) ?? program.clone()
+    "$short failed:\n$text"
+}
+
+/// Run `program` and return what it printed.
+pub fn run(program: str, args: Vec<str>, cwd: str = "") -> str needs { std.sys.Process } fails { Oops } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => { fail Oops { text: complaint(program, output) } }
+        std.sys.IoError { .. } => { fail Oops { text: "could not start $program" } }
+    }
+    out.stdout.clone()
+}
+
+/// Run `program` with its output going straight to the terminal. `what` names the step if it fails.
+pub fn run_shown(what: str, program: str, args: Vec<str>) needs { std.sys.Process } fails { Oops } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } => { fail Oops { text: "$what failed (see above)" } }
+        std.sys.IoError { .. } => { fail Oops { text: "could not start $program" } }
+    }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+pub fn read(path: str) -> str needs { std.sys.Fs } fails { Oops } {
+    std.sys.Fs.read_text(path) catch { _ => { fail Oops { text: "could not read $path" } } }
+}
+
+pub fn write(path: str, text: str) needs { std.sys.Fs } fails { Oops } {
+    std.sys.write_text(path, text) catch { _ => { fail Oops { text: "could not write $path" } } }
+}
+
+pub fn write_bytes(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Oops } {
+    std.sys.Fs.write(path, bytes) catch { _ => { fail Oops { text: "could not write $path" } } }
+}
+
+pub fn mkdirs(path: str) needs { std.sys.Fs } fails { Oops } {
+    std.sys.Fs.make_dir_all(path) catch { _ => { fail Oops { text: "could not create $path" } } }
+}
+
+pub fn copy(from: str, to: str) needs { std.sys.Fs } fails { Oops } {
+    let bytes = std.sys.Fs.read(from) catch { _ => { fail Oops { text: "could not read $from" } } }
+    write_bytes(to, bytes)?
+}
+
+/// Empty `path`, creating it if needed. Only ever called on folders `bloodcell` itself writes.
+pub fn fresh_dir(path: str) needs { std.sys.Fs } fails { Oops } {
+    if exists(path) {
+        std.sys.Fs.remove_tree(path) catch { _ => { fail Oops { text: "could not clear $path" } } }
+    }
+    mkdirs(path)?
+}
+
+/// Names in `dir`, or none when it isn't there.
+pub fn names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let list = std.sys.Fs.list(dir) ?? []
+    for e in list { found.push(e.name.clone()) }
+    found
+}

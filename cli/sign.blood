@@ -1,0 +1,60 @@
+/// The app's own signing key. The store ties an app to this key, so it is made once and kept.
+namespace bloodcell
+
+pub const KEYSTORE: str = "signing/upload.keystore"
+pub const PASSWORD_FILE: str = "signing/upload.password"
+pub const ALIAS: str = "upload"
+
+pub struct Key { pub store: str, pub password_file: str, pub alias: str }
+
+/// Make the release key. Refuses to replace one: losing it can mean losing the store listing.
+pub fn make_key(c: Config) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Oops } {
+    if exists(KEYSTORE) || exists(PASSWORD_FILE) {
+        fail Oops { text: "this app already has a key in signing/. It won't be replaced." }
+    }
+    // 0700: only this user can look inside.
+    if !exists("signing") {
+        std.sys.Fs.create_dir_mode("signing", 448u32) catch { _ => { fail Oops { text: "could not create signing/" } } }
+    }
+    let bytes = std.sys.Random.bytes(24) catch { _ => { fail Oops { text: "the system gave no random bytes" } } }
+    write(PASSWORD_FILE, std.enc.hex_str(bytes))?
+    // keytool reads the password from the file, so it never shows in the process list.
+    let _ = run("keytool", [
+        "-genkeypair", "-keystore", KEYSTORE, "-storetype", "PKCS12", "-alias", ALIAS,
+        "-storepass:file", PASSWORD_FILE, "-keyalg", "RSA", "-keysize", "4096", "-validity", "10950",
+        "-dname", "CN=${c.package}",
+    ])?
+    say("Made your signing key in signing/")
+    say("")
+    say("Back up that folder somewhere safe and private. Store updates need the same key.")
+    say("It's in .gitignore, so it won't be committed. Never share it.")
+}
+
+/// The release key, or the one CI passes in BLOODCELL_KEYSTORE and BLOODCELL_PASSWORD_FILE.
+pub fn release_key() -> Key needs { std.sys.Env, std.sys.Fs } fails { Oops } {
+    let k = Key {
+        store: std.sys.Env.var_non_empty("BLOODCELL_KEYSTORE") ?? KEYSTORE,
+        password_file: std.sys.Env.var_non_empty("BLOODCELL_PASSWORD_FILE") ?? PASSWORD_FILE,
+        alias: std.sys.Env.var_non_empty("BLOODCELL_KEY_ALIAS") ?? ALIAS,
+    }
+    if !exists(k.store) || !exists(k.password_file) {
+        fail Oops { text: "no signing key yet. Make one with: bloodcell key" }
+    }
+    k
+}
+
+/// Android's shared debug key, whose password is public by design. Made if this computer has none.
+pub fn debug_key() -> Key needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Oops } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let store = "$home/.android/debug.keystore"
+    let password_file = "build/android/debug.password"
+    write(password_file, "android")?
+    if !exists(store) {
+        mkdirs("$home/.android")?
+        let _ = run("keytool", [
+            "-genkeypair", "-keystore", store.clone(), "-alias", "androiddebugkey", "-storepass:file", password_file.clone(),
+            "-keyalg", "RSA", "-keysize", "2048", "-validity", "10950", "-dname", "CN=Android Debug,O=Android,C=US",
+        ])?
+    }
+    Key { store, password_file, alias: "androiddebugkey" }
+}

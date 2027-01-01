@@ -1,0 +1,197 @@
+/// Turning an app into an APK (for phones) or an AAB (for Google Play).
+namespace bloodcell
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Apk, Aab }
+
+priv const OUT: str = "build/android"
+priv const ABI: str = "arm64-v8a"
+
+/// Where Blood keeps a fetched package, from `blood pkg info`.
+priv fn cached(tools: Tools, name: str) -> str needs { std.sys.Process } fails { Oops } {
+    for l in run(tools.blood, ["pkg", "info", name.clone()])?.lines() {
+        let t = l.trim()
+        if t.starts_with("cached: ") { return t.replace("cached: ", "") }
+    }
+    fail Oops { text: "the $name package isn't fetched. Run: blood pkg lock" }
+}
+
+/// Copy Blood's Android host (C) into `native/vendor`. Blood only compiles C that is inside the
+/// package, so each app carries a generated copy. Skipped while the package versions are the same.
+priv fn sync_host(tools: Tools) needs { std.sys.Fs, std.sys.Process } fails { Oops } {
+    if !exists("package.lock") { let _ = run(tools.blood, ["pkg", "lock"])? }
+    let ui = cached(tools, "ui")?
+    let android = cached(tools, "ui.android")?
+    let stamp = "$ui\n$android\n"
+    let mark = "native/vendor/.from"
+    if exists(mark) && read(mark)? == stamp { return }
+    fresh_dir("native/vendor")?
+    mkdirs("native/vendor/android/host")?
+    mkdirs("native/vendor/mac")?
+    for n in names(ui) {
+        if n.starts_with("ui_") && n.ends_with(".h") { copy("$ui/$n", "native/vendor/$n")? }
+    }
+    copy("$ui/mac/ui_types.h", "native/vendor/mac/ui_types.h")?
+    copy("$android/AndroidApp.h", "native/vendor/android/AndroidApp.h")?
+    for n in names("$android/host") {
+        let code = n.ends_with(".c") || n.ends_with(".h") || n.ends_with(".inc")
+        if code && !n.ends_with("_test.c") { copy("$android/host/$n", "native/vendor/android/host/$n")? }
+    }
+    write(mark, stamp)?
+}
+
+/// Compile the app and the host into one native library.
+priv fn compile(c: Config, tools: Tools, release: bool) needs { std.sys.Fs, std.sys.Process } fails { Oops } {
+    let lib = "$OUT/lib/$ABI/lib${c.package}.so"
+    mkdirs("$OUT/lib/$ABI")?
+    run_shown("compiling", "/usr/bin/env", [
+        "ANDROID_HOME=${tools.sdk}", "ANDROID_NDK_HOME=${tools.ndk}", tools.blood.clone(),
+        "build", c.package.clone(), "--target", "android-arm64", "--emit", "cdylib", "-o", lib.clone(),
+    ])?
+    if release {
+        let hosts = names("${tools.ndk}/toolchains/llvm/prebuilt")
+        if hosts.is_empty() { fail Oops { text: "the Android NDK looks incomplete" } }
+        let _ = run("${tools.ndk}/toolchains/llvm/prebuilt/${hosts[0]}/bin/llvm-strip", ["--strip-unneeded", lib.clone()])?
+    }
+}
+
+/// Compile `android/res` (the icon). Returns whether the app has an icon.
+priv fn resources(tools: Tools) -> bool needs { std.sys.Fs, std.sys.Process } fails { Oops } {
+    if !exists("android/res") { return false }
+    let _ = run("${tools.build_tools}/aapt2", ["compile", "--dir", "android/res", "-o", "$OUT/res.zip"])?
+    for dir in names("android/res") {
+        if !dir.starts_with("mipmap") { continue }
+        for f in names("android/res/$dir") { if f.starts_with("icon.") { return true } }
+    }
+    false
+}
+
+/// Link the manifest and resources. `proto` picks the form an AAB needs.
+priv fn link(c: Config, tools: Tools, release: bool, proto: bool, out: str) needs { std.sys.Fs, std.sys.Process } fails { Oops } {
+    let has_icon = resources(tools)?
+    write("$OUT/AndroidManifest.xml", manifest(c, has_icon))?
+    let args: Vec<str> = ["link", "-o", out.clone(), "--manifest", "$OUT/AndroidManifest.xml", "-I", tools.jar.clone()]
+    if proto { args.push("--proto-format") }
+    if !release { args.push("--debug-mode") }
+    if exists("$OUT/res.zip") { args.push("$OUT/res.zip") }
+    let _ = run("${tools.build_tools}/aapt2", args)?
+}
+
+priv fn build_apk(c: Config, tools: Tools, release: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Oops } {
+    let key = if release { release_key()? } else { debug_key()? }
+    link(c, tools, release, false, "$OUT/base.apk")?
+    // -0 stores the library uncompressed, so Android runs it straight from the APK.
+    let _ = run("zip", ["-q", "-0", "-r", "-D", "base.apk", "lib"], OUT)?
+    // 16 KB pages, which Google Play requires for native code.
+    let _ = run("${tools.build_tools}/zipalign", ["-f", "-P", "16", "4", "$OUT/base.apk", "$OUT/aligned.apk"])?
+    let mode = if release { "release" } else { "debug" }
+    let file = "build/${c.package}-$mode.apk"
+    let _ = run("${tools.build_tools}/apksigner", [
+        "sign", "--ks", key.store.clone(), "--ks-key-alias", key.alias.clone(), "--ks-pass", "file:${key.password_file}",
+        "--v4-signing-enabled", "false", "--out", file.clone(), "$OUT/aligned.apk",
+    ])?
+    let _ = run("${tools.build_tools}/apksigner", ["verify", "--min-sdk-version", "${c.min_sdk}", file.clone()])?
+    file
+}
+
+/// `BundleConfig.pb`: just the format version, `BundleConfig { bundletool { version: "1.18.1" } }`.
+pub fn bundle_config() -> Vec<u8> {
+    let v = "1.18.1"
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0x0Au8)
+    b.push_byte((v.len() + 2).to_u8())
+    b.push_byte(0x12u8)
+    b.push_byte(v.len().to_u8())
+    b.push_str(v)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// `native.pb`: says that `lib/arm64-v8a` is for 64-bit ARM phones (`AbiAlias` 3).
+pub fn native_config() -> Vec<u8> {
+    let path = "lib/$ABI"
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0x0Au8)
+    b.push_byte((path.len() + 8).to_u8())
+    b.push_byte(0x0Au8)
+    b.push_byte(path.len().to_u8())
+    b.push_str(path)
+    for x in [0x12u8, 0x04u8, 0x0Au8, 0x02u8, 0x08u8, 0x03u8] { b.push_byte(x) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn build_aab(c: Config, tools: Tools) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Oops } {
+    let key = release_key()?
+    link(c, tools, true, true, "$OUT/proto.apk")?
+    let root = "$OUT/bundle"
+    fresh_dir(root)?
+    mkdirs("$root/base/manifest")?
+    let _ = run("unzip", ["-q", "-o", "$OUT/proto.apk", "-d", "$root/base"])?
+    copy("$root/base/AndroidManifest.xml", "$root/base/manifest/AndroidManifest.xml")?
+    std.sys.Fs.remove("$root/base/AndroidManifest.xml") catch { _ => { fail Oops { text: "could not arrange the bundle" } } }
+    mkdirs("$root/base/lib/$ABI")?
+    copy("$OUT/lib/$ABI/lib${c.package}.so", "$root/base/lib/$ABI/lib${c.package}.so")?
+    write_bytes("$root/base/native.pb", native_config())?
+    write_bytes("$root/BundleConfig.pb", bundle_config())?
+    // -D: Google Play refuses a bundle that lists folders.
+    let _ = run("zip", ["-q", "-r", "-X", "-D", "../unsigned.aab", "BundleConfig.pb", "base"], root)?
+    let file = "build/${c.package}-release.aab"
+    let _ = run("jarsigner", [
+        "-keystore", key.store.clone(), "-storepass:file", key.password_file.clone(), "-sigalg", "SHA256withRSA",
+        "-digestalg", "SHA-256", "-signedjar", file.clone(), "$OUT/unsigned.aab", key.alias.clone(),
+    ])?
+    if !run("jarsigner", ["-verify", file.clone()])?.contains("jar verified") {
+        fail Oops { text: "the signature on $file didn't check out" }
+    }
+    file
+}
+
+/// Build the app in this folder and return the finished file.
+pub fn build(kind: Kind, release: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Oops } {
+    let c = load_config()?
+    let tools = find_tools()?
+    if tools.api < c.target_sdk {
+        fail Oops { text: "\"target_sdk\" is ${c.target_sdk}, but the newest installed Android platform is ${tools.api}. Install android-${c.target_sdk} in Android Studio's SDK Manager." }
+    }
+    // Fail before the slow part when a release can't be signed.
+    if release { let _ = release_key()? }
+    fresh_dir(OUT)?
+    sync_host(tools)?
+    say("Compiling ${c.name} ${c.version} (${c.build})")
+    compile(c, tools, release)?
+    say("Packaging and signing")
+    match kind { .Apk => build_apk(c, tools, release)?, .Aab => build_aab(c, tools)? }
+}
+
+/// Serial numbers of phones and emulators that are ready.
+pub fn devices(listing: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for l in listing.lines() {
+        if l.ends_with("\tdevice") { found.push(l.split("\t")[0].clone()) }
+    }
+    found
+}
+
+/// Build, install and open the app, then show its log until Ctrl+C.
+pub fn run_on_phone(device: str, logs: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Oops } {
+    let c = load_config()?
+    let tools = find_tools()?
+    let adb = "${tools.sdk}/platform-tools/adb"
+    let ready = devices(run(adb, ["devices"])?)
+    let serial = if !device.is_empty() {
+        if !ready.contains(device) { fail Oops { text: "$device isn't connected. Ready now: ${std.text.join(ready, ", ")}" } }
+        device.clone()
+    } else {
+        if ready.is_empty() { fail Oops { text: "no phone found. Plug one in with USB debugging on, or start an emulator." } }
+        if ready.len() > 1 { fail Oops { text: "more than one phone is connected. Pick one with --device: ${std.text.join(ready, ", ")}" } }
+        ready[0].clone()
+    }
+    let file = build(.Apk, false)?
+    say("Installing on $serial")
+    let _ = run(adb, ["-s", serial.clone(), "install", "-r", file.clone()])?
+    let _ = run(adb, ["-s", serial.clone(), "shell", "am", "start", "-W", "-n", "${c.id}/android.app.NativeActivity"])?
+    say("${c.name} is open on $serial")
+    if !logs { return }
+    let pid = run(adb, ["-s", serial.clone(), "shell", "pidof", c.id.clone()])?
+    say("Showing its log. Press Ctrl+C to stop; the app stays open.")
+    run_shown("reading the log", adb, ["-s", serial.clone(), "logcat", "--pid", pid.trim().clone()])?
+}

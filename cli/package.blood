@@ -1,0 +1,10 @@
+/// `bloodcell`: the Blood Cell command. Creates, runs, signs and packages phone apps written in
+/// Blood. Uses only Blood's standard library; the Android tools it calls come from the SDK.
+Package {
+    name: "bloodcell"
+    version: "0.1.0"
+    src: "."
+    entry: "bloodcell.main"
+    toolchain: "0.0.30"
+    caps: [.Fs, .Process, .Env, .Stdio, .Random]
+}
